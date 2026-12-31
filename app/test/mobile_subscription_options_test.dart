@@ -7,6 +7,8 @@ import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_servers.dart';
 
+import 'support/arena_fonts.dart';
+
 class _Client extends VelumClient {
   _Client()
     : super.android(
@@ -15,6 +17,11 @@ class _Client extends VelumClient {
       );
   final updates = <Completer<Subscription?>>[];
   int saves = 0;
+
+  void replaceSource(Subscription replacement) {
+    subscriptions[0] = replacement;
+    notifyListeners();
+  }
 
   @override
   Future<void> updateSubscription(String id) async {
@@ -54,6 +61,8 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadArenaFonts);
   const summary = 'Импортировано 2 из 2. Пропущено дублей 0.';
   const source = Subscription(
     id: 'a',
@@ -86,6 +95,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.pumpWidget(
       MaterialApp(
+        debugShowCheckedModeBanner: false,
         theme: arenaTheme(Brightness.dark),
         home: Scaffold(
           body: ListenableBuilder(
@@ -118,6 +128,103 @@ void main() {
   final settings = find.byTooltip('Настройки подписки');
   final save = find.text('Сохранить');
   final refresh = find.text('Обновить');
+  final scheduleSwitch = find
+      .widgetWithText(SwitchListTile, 'Автообновление')
+      .last;
+  Finder preset(int minutes) => find.byKey(ValueKey('interval-$minutes'));
+
+  testWidgets(
+    'a saved schedule is visible and editing it never exposes the URL',
+    (tester) async {
+      await mount(tester);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      await tap(tester, settings);
+      expect(tester.widget<SwitchListTile>(scheduleSwitch).value, isTrue);
+      expect(preset(360).hitTestable(), findsOneWidget);
+      expect(find.text('360'), findsOneWidget);
+      expect(find.textContaining('private-token'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('private-token')), findsNothing);
+      if (Platform.isLinux) {
+        await expectLater(
+          find.byType(MaterialApp),
+          matchesGoldenFile('goldens/mobile-subscription-schedule.png'),
+        );
+      }
+      expect(client.saves, 0);
+      expect(client.updates, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'preset and automatic mode save together after explicit consent',
+    (tester) async {
+      await mount(
+        tester,
+        scale: 2,
+        sub: source.copyWith(autoUpdate: false, intervalMinutes: 45),
+      );
+      await tap(tester, settings);
+      for (final minutes in [60, 120, 360, 720, 1440]) {
+        expect(
+          tester.getSize(preset(minutes)).shortestSide,
+          greaterThanOrEqualTo(48),
+        );
+      }
+      await tap(tester, preset(720));
+      expect(tester.widget<SwitchListTile>(scheduleSwitch).value, isFalse);
+      await tap(tester, scheduleSwitch);
+      expect(find.text('720'), findsOneWidget);
+      expect(client.saves, 0);
+      expect(client.updates, isEmpty);
+      await tap(tester, save);
+      expect(client.saves, 1);
+      expect(client.subscriptions.single.autoUpdate, isTrue);
+      expect(client.subscriptions.single.intervalMinutes, 720);
+      expect(client.updates, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'custom minutes override a preset and cancel keeps the old schedule',
+    (tester) async {
+      await mount(tester);
+      await tap(tester, settings);
+      await tap(tester, preset(1440));
+      await tap(tester, scheduleSwitch);
+      await tap(tester, find.text('Отмена'));
+      expect(client.saves, 0);
+      expect(client.subscriptions.single.autoUpdate, isTrue);
+      await tap(tester, settings);
+      await input(tester, 'Интервал, мин', '14');
+      await tap(tester, save);
+      expect(find.textContaining('от 15 до 10 080'), findsOneWidget);
+      await tap(tester, preset(120));
+      expect(find.textContaining('от 15 до 10 080'), findsNothing);
+      await input(tester, 'Интервал, мин', '90');
+      await tap(tester, save);
+      expect(client.saves, 1);
+      expect(client.subscriptions.single.intervalMinutes, 90);
+      expect(client.subscriptions.single.autoUpdate, isTrue);
+      expect(client.updates, isEmpty);
+    },
+  );
+
+  testWidgets('stale schedule cannot override another auto update decision', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tap(tester, settings);
+    await tap(tester, preset(60));
+    client.replaceSource(source.copyWith(autoUpdate: false));
+    await tester.pumpAndSettle();
+    await tap(tester, save);
+    expect(find.textContaining('Подписка изменилась'), findsOneWidget);
+    expect(client.saves, 0);
+    expect(client.subscriptions.single.autoUpdate, isFalse);
+    expect(client.subscriptions.single.intervalMinutes, source.intervalMinutes);
+  });
 
   testWidgets('manual counts, summary and confirmed refresh stay distinct', (
     tester,

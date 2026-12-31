@@ -12,6 +12,7 @@ import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
 import 'mobile_source_labels.dart';
+import 'mobile_subscription_interval.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
 import 'server_transport.dart';
@@ -1805,6 +1806,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     final form = GlobalKey<FormState>();
     var name = safeSubscriptionTitle(sub);
     var minutes = '${sub.intervalMinutes}';
+    var automatic = sub.autoUpdate;
     final initialAgent = sensitiveSubscriptionText(sub.userAgent)
         ? ''
         : sub.userAgent;
@@ -1837,6 +1839,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                 current.url != sub.url ||
                 current.title != sub.title ||
                 current.userAgent != sub.userAgent ||
+                current.autoUpdate != sub.autoUpdate ||
                 current.intervalMinutes != sub.intervalMinutes) {
               change(
                 () => error = 'Подписка изменилась. Откройте настройки заново.',
@@ -1845,6 +1848,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
             }
             final interval = int.parse(minutes.trim());
             if (name.trim() == safeSubscriptionTitle(sub) &&
+                automatic == sub.autoUpdate &&
                 interval == sub.intervalMinutes &&
                 agent == initialAgent) {
               Navigator.pop(context);
@@ -1863,6 +1867,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                 intervalMinutes: interval == sub.intervalMinutes
                     ? null
                     : interval,
+                autoUpdate: automatic == sub.autoUpdate ? null : automatic,
                 userAgent: agent == initialAgent ? null : agent,
               );
               if (context.mounted) Navigator.pop(context);
@@ -1905,24 +1910,23 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                             ? 'Введите имя до 200 символов без ссылок и ключей.'
                             : null,
                       ),
-                      TextFormField(
-                        enabled: !saving,
-                        keyboardType: TextInputType.number,
-                        initialValue: minutes,
-                        decoration: const InputDecoration(
-                          labelText: 'Интервал, мин',
-                          errorMaxLines: 4,
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: automatic,
+                        title: const Text('Автообновление'),
+                        subtitle: Text(
+                          automatic
+                              ? 'Пока Velum открыт'
+                              : 'Сейчас подписка обновляется вручную',
                         ),
-                        onChanged: (value) => minutes = value,
-                        validator: (_) {
-                          final n = int.tryParse(minutes.trim(), radix: 10);
-                          return n == null || n < 15 || n > 10080
-                              ? 'Укажите от 15 до 10 080 минут.'
-                              : null;
-                        },
+                        onChanged: saving
+                            ? null
+                            : (value) => change(() => automatic = value),
                       ),
-                      const Text(
-                        'Интервал действует при включённом автообновлении в приложении.',
+                      MobileSubscriptionInterval(
+                        initialMinutes: sub.intervalMinutes,
+                        enabled: !saving,
+                        onChanged: (value) => minutes = value,
                       ),
                       TextFormField(
                         enabled: !saving,
@@ -2420,7 +2424,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                         ),
                       Text(
                         sub.autoUpdate
-                            ? 'Авто · ${sub.intervalMinutes} мин.'
+                            ? 'Авто · ${subscriptionIntervalLabel(sub.intervalMinutes)}'
                             : 'Обновление вручную',
                       ),
                       if (sub.hiddenServers.isNotEmpty)
@@ -2645,7 +2649,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Автообновление'),
                   subtitle: Text(
-                    'Каждые ${sub.intervalMinutes} мин. в приложении',
+                    'Интервал · ${subscriptionIntervalLabel(sub.intervalMinutes)}',
                   ),
                   value: sub.autoUpdate,
                   onChanged: updating

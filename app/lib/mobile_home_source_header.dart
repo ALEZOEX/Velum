@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'client.dart';
 import 'mobile_source_commands.dart';
+import 'subscription_labels.dart';
 
 /// Group actions refer to the displayed source, never to its position in the
 /// list. The header stays usable when a long title or text scaling wraps.
@@ -60,8 +61,7 @@ class MobileHomeSourceHeader extends StatelessWidget {
 
   String? _schedule(Subscription? sub) {
     if (sub == null) return null;
-    final minutes = sub.intervalMinutes;
-    final interval = minutes % 60 == 0 ? '${minutes ~/ 60} ч' : '$minutes мин';
+    final interval = subscriptionIntervalLabel(sub.intervalMinutes);
     final last = sub.lastUpdated?.toLocal();
     String pad(int n) => n.toString().padLeft(2, '0');
     final parts = [

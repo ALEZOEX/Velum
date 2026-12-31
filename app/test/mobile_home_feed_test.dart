@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
@@ -10,6 +9,8 @@ import 'package:velum/mobile.dart';
 import 'package:velum/route_profiles.dart';
 import 'package:velum/route_rules.dart';
 import 'package:velum/xray_subscription.dart' show subscriptionTransportDigest;
+
+import 'support/arena_fonts.dart';
 
 class _Client extends VelumClient {
   _Client({int first = 193, int second = 0})
@@ -124,22 +125,7 @@ class _AddingClient extends _Client {
 }
 
 void main() {
-  setUpAll(() async {
-    for (final (family, fonts) in [
-      (
-        'ArenaSans',
-        ['assets/fonts/NotoSans-Regular.ttf', 'assets/fonts/NotoSans-Bold.ttf'],
-      ),
-      ('ArenaMono', ['assets/fonts/NotoSansMono-Regular.ttf']),
-      ('MaterialIcons', ['fonts/MaterialIcons-Regular.otf']),
-    ]) {
-      final loader = FontLoader(family);
-      for (final font in fonts) {
-        loader.addFont(rootBundle.load(font));
-      }
-      await loader.load();
-    }
-  });
+  setUpAll(loadArenaFonts);
 
   final feed = find.byKey(const ValueKey('home-feed'));
   final surface = find.byKey(const ValueKey('home-capture'));

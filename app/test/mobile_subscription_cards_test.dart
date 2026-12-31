@@ -1,10 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile.dart';
+
+import 'support/arena_fonts.dart';
 
 class _Client extends VelumClient {
   _Client()
@@ -73,15 +74,7 @@ class _Client extends VelumClient {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(() async {
-    await (FontLoader('ArenaSans')
-          ..addFont(rootBundle.load('assets/fonts/NotoSans-Regular.ttf'))
-          ..addFont(rootBundle.load('assets/fonts/NotoSans-Bold.ttf')))
-        .load();
-    await (FontLoader(
-      'MaterialIcons',
-    )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
-  });
+  setUpAll(loadArenaFonts);
 
   late _Client client;
   Future<void> mount(
@@ -137,7 +130,7 @@ void main() {
     await mount(t, fixture: demo);
     expect(find.byType(TextField).hitTestable(), findsOneWidget);
     expect(inCard('a', find.text('Обновление вручную')), findsOneWidget);
-    expect(inCard('b', find.text('Авто · 360 мин.')), findsOneWidget);
+    expect(inCard('b', find.text('Авто · 6 ч')), findsOneWidget);
     for (final action in ['Обновить', 'Управление']) {
       expect(inCard('a', find.text(action)).hitTestable(), findsOneWidget);
     }
@@ -183,7 +176,7 @@ void main() {
       await t.pumpAndSettle();
       expect(client.subscriptions.first.intervalMinutes, isNot(90));
       expect(client.subscriptions[1].intervalMinutes, 90);
-      expect(inCard('b', find.text('Авто · 90 мин.')), findsOneWidget);
+      expect(inCard('b', find.text('Авто · 90 мин')), findsOneWidget);
       expect(client.requests, isEmpty);
     },
   );
