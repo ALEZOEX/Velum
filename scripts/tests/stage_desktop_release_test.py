@@ -45,6 +45,10 @@ class ReleaseTest(unittest.TestCase):
             if probe == 'xhttp':
                 self.report = report
             if probe == 'scm':
+                data.update(previous_commit=Path(__file__).with_name('windows-upgrade-baseline.txt')
+                            .read_text(encoding='ascii').strip(),
+                            previous_daemon_sha256=hashlib.sha256(b'previous-daemon').hexdigest(),
+                            upgrade_verified=True)
                 data['checks'] = [
                     'install: exact ZIP images, idle API with initial token and two HTTP 401 responses',
                     'SCM automatically restarted the ZIP service: new process, idle API '
@@ -298,6 +302,17 @@ class ReleaseTest(unittest.TestCase):
         for field, value in (('commit', 'b' * 40), ('archive_sha256', 'f' * 64), ('passed', False),
                              ('sha256', {**data['sha256'], 'xray.exe': 'c' * 64})):
             with self.subTest(changed=field):
+                path.write_text(json.dumps({**data, field: value}))
+                self.stage()
+
+    def test_scm_requires_verified_upgrade_from_distinct_pinned_service(self):
+        path = self.reports['scm']
+        data = json.loads(path.read_text())
+        for field, value in (('previous_commit', COMMIT), ('previous_daemon_sha256', 'not-a-digest'),
+                             ('previous_daemon_sha256', data['sha256']['velumd.exe']),
+                             ('previous_daemon_sha256', None), ('upgrade_verified', False),
+                             ('upgrade_verified', 1), ('upgrade_verified', 'true')):
+            with self.subTest(field=field, value=value):
                 path.write_text(json.dumps({**data, field: value}))
                 self.stage()
 

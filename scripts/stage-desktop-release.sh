@@ -30,7 +30,8 @@ digest() {
 
 linux_sha=$(digest "$src/desktop-linux/$linux" "$linux")
 windows_sha=$(digest "$src/desktop-windows/$windows" "$windows")
-python3 -I - "$src" "$linux" "$windows" "$windows_sha" "$sha" <<'PY'
+baseline="$(dirname -- "${BASH_SOURCE[0]}")/tests/windows-upgrade-baseline.txt"
+python3 -I - "$src" "$linux" "$windows" "$windows_sha" "$sha" "$baseline" <<'PY'
 import hashlib
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -40,7 +41,7 @@ import sys
 import tarfile
 import zipfile
 
-root, linux, filename, archive_hash, commit = sys.argv[1:]
+root, linux, filename, archive_hash, commit, baseline = sys.argv[1:]
 root = Path(root)
 archive = root / 'desktop-windows' / filename
 MAX_ARCHIVE = 512 * 1024 * 1024
@@ -168,6 +169,12 @@ for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision', 'scm'):
             and data.get('sha256') == expected and isinstance(data.get('checks'), list) and data['checks']
             and all(isinstance(item, str) and item.strip() for item in data['checks']), error)
     if probe == 'scm':
+        previous = Path(baseline).read_text(encoding='ascii').rstrip('\n')
+        previous_digest = data.get('previous_daemon_sha256')
+        require(re.fullmatch('[0-9a-f]{40}', previous) and previous != commit
+                and data.get('previous_commit') == previous and data.get('upgrade_verified') is True
+                and isinstance(previous_digest, str) and re.fullmatch('[0-9a-f]{64}', previous_digest)
+                and previous_digest != engines['velumd.exe'], error)
         expected_checks = {
             f'{phase}: {result}' for phase in ('install', 'reinstall')
             for result in ('exact ZIP images, idle API with initial token and two HTTP 401 responses',
