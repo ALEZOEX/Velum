@@ -34,16 +34,26 @@ class ReleaseTest(unittest.TestCase):
         self.windows.parent.mkdir()
         self.reports = {}
         self.write_zip(BINARIES.items())
-        for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision'):
+        for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision', 'scm'):
             report = self.root / f'windows-zip-{probe}' / f'velum-runtime-{probe}.json'
             report.parent.mkdir()
             self.reports[probe] = report
             hashes = {Path(path).name: hashlib.sha256(payload).hexdigest() for path, payload in BINARIES.items()
-                      if probe == 'xhttp' or path != 'bin/xray.exe'}
+                      if probe in ('xhttp', 'scm') or path != 'bin/xray.exe'}
             data = dict(case=probe, passed=True, commit=COMMIT, archive_sha256=self.zip_digest,
                         sha256=hashes, checks=['traffic'])
             if probe == 'xhttp':
                 self.report = report
+            if probe == 'scm':
+                data['checks'] = [
+                    'install: exact ZIP images, idle API with initial token and two HTTP 401 responses',
+                    'SCM automatically restarted the ZIP service: new process, idle API '
+                    'with initial token and two HTTP 401 responses',
+                    'install: verified uninstall with retained token',
+                    'reinstall: exact ZIP images, idle API with initial token and two HTTP 401 responses',
+                    'reinstall: verified uninstall with retained token',
+                    'service tree absent, final routes, DNS and test adapter match baseline',
+                ]
             if probe == 'vision':
                 data['checks'] = [
                     f'{flow} via SOCKS5 and VLESS Vision/REALITY, child and peer socket owners checked'
@@ -273,6 +283,22 @@ class ReleaseTest(unittest.TestCase):
         for missing in data['checks']:
             with self.subTest(missing=missing):
                 path.write_text(json.dumps({**data, 'checks': [s for s in data['checks'] if s != missing]}))
+                self.stage()
+
+    def test_scm_requires_lifecycle_and_cleanup_on_the_exact_zip(self):
+        path = self.reports['scm']
+        data = json.loads(path.read_text())
+        path.unlink()
+        with self.subTest(missing='report'):
+            self.stage()
+        for check in data['checks']:
+            with self.subTest(missing=check):
+                path.write_text(json.dumps({**data, 'checks': [c for c in data['checks'] if c != check]}))
+                self.stage()
+        for field, value in (('commit', 'b' * 40), ('archive_sha256', 'f' * 64), ('passed', False),
+                             ('sha256', {**data['sha256'], 'xray.exe': 'c' * 64})):
+            with self.subTest(changed=field):
+                path.write_text(json.dumps({**data, field: value}))
                 self.stage()
 
     def test_wireguard_requires_both_sessions(self):

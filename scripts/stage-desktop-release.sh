@@ -3,7 +3,7 @@
 # Consume report data as JSON. Never run or source anything from an artifact.
 set -euo pipefail
 
-src=${1:?expected a directory with the seven Build artifacts}
+src=${1:?expected a directory with the desktop packages and Windows reports}
 out=${2:?expected an unused output path}
 sha=${3:?expected the tagged commit}
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
@@ -155,18 +155,28 @@ def wireguard_session(data, shutdown):
 
 verify_linux()
 engines = engine_hashes()
-for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision'):
+for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision', 'scm'):
     report = root / f'windows-zip-{probe}' / f'velum-runtime-{probe}.json'
     error = f'Invalid Windows runtime report for {probe}'
     with report.open('rb') as stream:
         raw = stream.read(MAX_REPORT + 1)
     require(len(raw) <= MAX_REPORT, error)
     data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
-    expected = {name: value for name, value in engines.items() if probe == 'xhttp' or name != 'xray.exe'}
+    expected = {name: value for name, value in engines.items() if probe in ('xhttp', 'scm') or name != 'xray.exe'}
     require(isinstance(data, dict) and data.get('passed') is True and data.get('case') == probe
             and data.get('commit') == commit and data.get('archive_sha256') == archive_hash
             and data.get('sha256') == expected and isinstance(data.get('checks'), list) and data['checks']
             and all(isinstance(item, str) and item.strip() for item in data['checks']), error)
+    if probe == 'scm':
+        expected_checks = {
+            f'{phase}: {result}' for phase in ('install', 'reinstall')
+            for result in ('exact ZIP images, idle API with initial token and two HTTP 401 responses',
+                           'verified uninstall with retained token')
+        }
+        expected_checks.update({'SCM automatically restarted the ZIP service: new process, idle API '
+                                'with initial token and two HTTP 401 responses',
+                                'service tree absent, final routes, DNS and test adapter match baseline'})
+        require(expected_checks.issubset(data['checks']), error)
     if probe == 'vision':
         expected_checks = {
             f'{flow} via SOCKS5 and VLESS Vision/REALITY, child and peer socket owners checked'

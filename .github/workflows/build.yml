@@ -440,8 +440,9 @@ jobs:
           echo "Checking desktop artifacts from main run $run_id"
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --dir tested \
             -n desktop-linux -n desktop-windows \
-            -n windows-zip-proxy -n windows-zip-wintun -n windows-zip-xhttp -n windows-zip-wireguard -n windows-zip-vision
-      - name: Require matching desktop hashes and five passing ZIP probes
+            -n windows-zip-proxy -n windows-zip-wintun -n windows-zip-xhttp -n windows-zip-wireguard \
+            -n windows-zip-vision -n windows-zip-scm
+      - name: Require matching desktop hashes and six passing ZIP probes
         run: bash scripts/stage-desktop-release.sh tested dist "$GITHUB_SHA"
       - name: Verify the tested tag and publish only the two desktop packages
         env:
