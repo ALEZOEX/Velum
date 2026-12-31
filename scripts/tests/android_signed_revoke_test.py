@@ -25,7 +25,8 @@ class Revoke(unittest.TestCase):
         self.probes = []
         self.server = Mock()
         self.network, self.pid, self.mode = '101', b'123', b'allow'
-        self.resume_labels = ['Подключить VPN', 'VPN выключен', 'VelumLab']
+        self.resume_labels = ['Подключить VPN', 'Ошибка подключения',
+                              'Разрешение VPN отозвано.', 'VelumLab']
         self.replacement = '102'
         self.forget_mode = b'ignore'
         self.guest = Mock(return_value=GUEST)
@@ -125,7 +126,9 @@ class Revoke(unittest.TestCase):
     def test_resume_requires_consistent_home_screen_before_force_stop(self):
         # Exercise the actual LAB matcher against a frozen accessibility tree.
         for labels in [['Отключить VPN', 'Туннель запущен', 'VelumLab'],
-                       ['Подключить VPN', 'VelumLab'], ['Подключить VPN', 'VPN выключен'],
+                       ['Подключить VPN', 'VelumLab'], ['Подключить VPN', 'VPN выключен', 'VelumLab'],
+                       ['Подключить VPN', 'Ошибка подключения', 'VelumLab'],
+                       self.resume_labels[:-1], [*self.resume_labels, 'Статус VPN неизвестен'],
                        [*self.resume_labels, 'Соединение проверено'],
                        [*self.resume_labels, 'Отключить VPN']]:
             self.events.clear()
