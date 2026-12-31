@@ -143,6 +143,7 @@ class _MobileServersState extends State<MobileServers>
   final connections = Expando<_Connection>();
   _Connection filter = _anyConnection;
   String query = '';
+  double searchOrigin = 0;
   bool favorites = false;
   bool choosing = false;
   Subscription? autoSource;
@@ -179,12 +180,14 @@ class _MobileServersState extends State<MobileServers>
           ?.readState(context, identifier: key);
       if (saved case (
         query: String text,
+        searchOrigin: double offset,
         sort: String order,
         filter: _Connection connectionFilter,
         favorites: bool starred,
         subscriptionId: String? source,
       )) {
         search.text = query = text;
+        searchOrigin = offset;
         sort = order;
         filter = connectionFilter;
         favorites = starred;
@@ -245,21 +248,30 @@ class _MobileServersState extends State<MobileServers>
     return ListenableBuilder(listenable: probes, builder: (_, _) => build());
   }
 
-  void changeView(VoidCallback change) {
+  void changeSearch(String text) {
+    if (query.isEmpty && text.isNotEmpty && scroll.hasClients) {
+      searchOrigin = scroll.offset;
+    }
+    changeView(() => query = text, searching: true);
+  }
+
+  void changeView(VoidCallback change, {bool searching = false}) {
+    // A different sort or filter invalidates the position before the search.
+    if (!searching) searchOrigin = 0;
     cancelAuto();
     setState(change);
     if (tabKey case final key?) {
       PageStorage.maybeOf(context)?.writeState(context, (
         query: query,
+        searchOrigin: query.isEmpty ? 0.0 : searchOrigin,
         sort: sort,
         filter: filter,
         favorites: favorites,
         subscriptionId: subscriptionId,
       ), identifier: key);
     }
-    // The pinned search field is still accessible hundreds of rows down.
-    // Always show the first match when the user changes the list.
-    if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
+    final target = query.isEmpty ? searchOrigin : 0.0;
+    if (scroll.hasClients && scroll.offset != target) scroll.jumpTo(target);
   }
 
   // Keep the search and its scope intact even when they exclude the
@@ -1147,7 +1159,7 @@ class _MobileServersState extends State<MobileServers>
                       controller: search,
                       autocorrect: false,
                       enableSuggestions: false,
-                      onChanged: (text) => changeView(() => query = text),
+                      onChanged: changeSearch,
                       textInputAction: TextInputAction.search,
                       decoration: InputDecoration(
                         contentPadding:
@@ -1169,10 +1181,10 @@ class _MobileServersState extends State<MobileServers>
                             : IconButton(
                                 tooltip: 'Очистить поиск',
                                 icon: const Icon(Icons.close),
-                                onPressed: () => changeView(() {
+                                onPressed: () {
                                   search.clear();
-                                  query = '';
-                                }),
+                                  changeSearch('');
+                                },
                               ),
                       ),
                     ),
