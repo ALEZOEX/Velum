@@ -144,14 +144,20 @@ class _GuardDialogState extends State<GuardDialog> {
       setState(() {
         _filter = result.filter;
         _journal = Future.value(result.reading);
-        _notice = !result.confirmed
-            ? 'Изменение не подтверждено. Проверьте службу, права администратора и журнал.'
-            : switch (action) {
-                GuardAction.enable =>
-                  'Kill Switch включён. Подключите выбранный профиль TUN.',
-                GuardAction.disable => 'Kill Switch отключён.',
-                GuardAction.recover => 'Журнал сверен с правилами.',
-              };
+        _notice = switch (result.authorization) {
+          GuardAuthorizationFailure.dismissed =>
+            'Подтверждение в Polkit отменено. Состояние журнала показано ниже.',
+          GuardAuthorizationFailure.unavailable =>
+            'Polkit не подтвердил действие. Если окно с запросом пароля '
+                'не появилось, проверьте агент авторизации Polkit в вашем сеансе.',
+          null when !result.confirmed => 'Изменение не подтверждено. Проверьте службу, права администратора и журнал.',
+          null => switch (action) {
+            GuardAction.enable =>
+              'Kill Switch включён. Подключите выбранный профиль TUN.',
+            GuardAction.disable => 'Kill Switch отключён.',
+            GuardAction.recover => 'Журнал сверен с правилами.',
+          },
+        };
       });
     } on FormatException catch (error) {
       if (current()) {

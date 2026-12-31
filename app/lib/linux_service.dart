@@ -10,6 +10,10 @@ enum LinuxInstallMode { polkit, terminal, unsafe }
 
 enum GuardAction { enable, disable, recover }
 
+// pkexec can also return the helper's exit status. These codes are hints
+// for the UI, never evidence that a firewall change was or wasn't applied.
+enum GuardAuthorizationFailure implements Exception { dismissed, unavailable }
+
 bool validGuardGeneration(Object? value) =>
     value is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(value);
 
@@ -203,6 +207,8 @@ class LinuxServiceController {
         generation!,
       ],
     ]);
+    if (result.exitCode == 126) throw GuardAuthorizationFailure.dismissed;
+    if (result.exitCode == 127) throw GuardAuthorizationFailure.unavailable;
     if (result.exitCode != 0) return null;
     final data = jsonDecode(result.stdout as String);
     if (data is! Map<String, dynamic>) return null;

@@ -264,6 +264,54 @@ void main() {
   });
 
   test(
+    'an edit queued behind an approved replacement cannot claim success',
+    () async {
+      final review = await serve(
+        () => client.previewSubscriptionReplacement(source, _next),
+      );
+      final applied = review.apply();
+      final stale = client.configureSubscription(
+        source.id,
+        intervalMinutes: 720,
+        autoUpdate: false,
+        userAgent: 'Private-old',
+      );
+      await Future.wait([
+        applied,
+        expectLater(stale, throwsA(isA<FormatException>())),
+      ]);
+      final replacement = client.subscriptions.singleWhere(
+        (s) => s.url == _next,
+      );
+      expect(replacement.autoUpdate, isTrue);
+      expect(replacement.intervalMinutes, 45);
+      expect(replacement.userAgent, 'Velum/0.2');
+      expect(await saved.readAsString(), isNot(contains('Private-old')));
+    },
+  );
+
+  test(
+    'a stale form cannot overwrite another queued schedule for the same ID',
+    () async {
+      final first = client.configureSubscription(
+        source.id,
+        intervalMinutes: 90,
+      );
+      final stale = client.configureSubscription(
+        source.id,
+        intervalMinutes: 360,
+      );
+      await Future.wait([
+        first,
+        expectLater(stale, throwsA(isA<FormatException>())),
+      ]);
+      expect(client.subscriptions.first.intervalMinutes, 90);
+      await client.configureSubscription(source.id, intervalMinutes: 720);
+      expect(client.subscriptions.first.intervalMinutes, 720);
+    },
+  );
+
+  test(
     'a destination imported while reviewing cannot be overwritten',
     () async {
       final review = await serve(
