@@ -2660,17 +2660,29 @@ class VelumClient extends ChangeNotifier {
         'Интервал обновления — от 15 минут до 7 дней.',
       );
     }
-    await _mutate(() {
-      final index = subscriptions.indexWhere((s) => s.id == id);
-      if (index >= 0) {
+    // The form can be submitted while a replacement or another edit owns
+    // the write queue. Bind all settings, including the User-Agent, to
+    // the immutable subscription that was visible at submission.
+    final source = _subscription(id);
+    late final int index;
+    await _mutate(
+      () {
         subscriptions[index] = subscriptions[index].copyWith(
           title: title == null ? null : _cleanTitle(title),
           userAgent: userAgent,
           autoUpdate: autoUpdate,
           intervalMinutes: intervalMinutes,
         );
-      }
-    });
+      },
+      validate: () {
+        index = subscriptions.indexWhere((s) => identical(s, source));
+        if (index < 0) {
+          throw const FormatException(
+            'Подписка изменилась. Откройте настройки заново.',
+          );
+        }
+      },
+    );
   }
 
   Future<void> removeSubscription(String id) {
