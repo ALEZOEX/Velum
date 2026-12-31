@@ -1,21 +1,21 @@
 # Android
 
-## Установка beta.1
+## Установка beta.2
 
-**Если установлена preview.12**, откройте «Настройки» → «Обновление Velum» →
-«Проверить обновления». Скачайте beta.1. Перед установкой отключите
+**Если установлена beta.1 или preview.12**, откройте «Настройки» → «Обновление Velum» →
+«Проверить обновления». Скачайте beta.2. Перед установкой отключите
 VPN в Velum и подтвердите замену в системном окне Android.
 
 **Для первой установки, preview.11 и более ранних версий**
-откройте [Android beta.1 на GitHub](https://github.com/ALEZOEX/Velum/releases/tag/v0.1.0-beta.1).
+откройте [Android beta.2 на GitHub](https://github.com/ALEZOEX/Velum/releases/tag/v0.1.0-beta.2).
 Для большинства современных телефонов подходит APK `arm64-v8a`. Пакет
 `x86_64` предназначен для устройств с этой архитектурой и эмуляторов.
 Сверьте SHA-256 с `SHA256SUMS-android` из того же выпуска.
 
-| APK beta.1 | Код версии | SHA-256 |
+| APK beta.2 | Код версии | SHA-256 |
 | --- | --- | --- |
-| `arm64-v8a` | 27000 | `f4e0c47e2d068b53f03462da2808cd00752ce1d8a73c347f687ac5d9f0901283` |
-| `x86_64` | 29000 | `fbccb8af61e5470c77d75c61ab53f3a1e6c398dbe91cbc3d1f13d302196700f5` |
+| `arm64-v8a` | 32000 | `f289e181c2cf60e1341a4a73d4262eae9c6492292d9308aa0d63d05eec83cf33` |
+| `x86_64` | 34000 | `352d8f3190fe62e63f69411c6a9f9c4ba7da341d4fd1f928e4eb41ba7d9d3f85` |
 
 Если Velum уже установлен, отключите в нём VPN и установите APK поверх предыдущей версии.
 Если Android предлагает удалить приложение, отмените установку.
@@ -24,16 +24,38 @@ VPN в Velum и подтвердите замену в системном окн
 [Проверка обновления на телефоне](help/android-field-ru.md) ·
 [Серверы и правила подписки](help/subscription-count-ru.md) ·
 [Игры и приложения для каждой подписки](help/android-apps-ru.md) ·
-[Результаты испытаний](verification.md#android-beta1).
+[Результаты испытаний](verification.md#android-beta2).
+
+## Быстрые действия на телефоне
+
+- Если серверов ещё нет, скопируйте ссылку провайдера и нажмите
+  «Вставить ссылку». На небольшом экране с крупным шрифтом импорт
+  располагается над кнопкой подключения.
+- На [главной](https://github.com/ALEZOEX/Velum/blob/f48851a10b635ee684ccd41e92cdcefe1fbf646a/app/test/goldens/mobile-home-feed.png)
+  выберите сервер и нажмите «Подключить». Во время сеанса рядом с таймером
+  есть [кнопка «Отключить»](https://github.com/ALEZOEX/Velum/blob/f48851a10b635ee684ccd41e92cdcefe1fbf646a/app/test/goldens/mobile-active-feed.png).
+  Надпись «Туннель запущен» сама по себе не подтверждает доступ к сайтам.
+- После переключения откройте [«Недавние»](https://github.com/ALEZOEX/Velum/blob/f48851a10b635ee684ccd41e92cdcefe1fbf646a/app/test/goldens/mobile-recent-servers.png)
+  или нажмите значок истории внизу. Список хранит до пяти серверов в памяти
+  приложения. Очистка истории оставляет серверы и подписки на месте.
+- Если подписок несколько, найдите нужную по названию и нажмите
+  [«Управление»](https://github.com/ALEZOEX/Velum/blob/f48851a10b635ee684ccd41e92cdcefe1fbf646a/app/test/goldens/mobile-subscription-cards.png).
+  В настройках поиск «геобазы» открывает каталог. На главной через
+  «Маршруты» проверьте, какие правила и базы использует выбранная подписка.
+
+На снимках показаны тестовые данные Flutter.
 
 ## Сборка для разработчиков
 
 Экспериментальная сборка для Android 8.0+ (API 26), arm64-v8a и x86_64.
 Нужны Linux x86_64, Go 1.27, Flutter 3.47.9, Android SDK 36, Build Tools 36.0.0,
-NDK 28.2.13676358 и совместимый JDK. Настройте `ANDROID_HOME` и `JAVA_HOME`.
+NDK 28.2.13676358 и JDK 21. Настройте `ANDROID_HOME` и `JAVA_HOME`.
+Укажите [одну версию NDK](development.md#как-сверить-android-ndk) для JNI и сборки Flutter.
 Выполните из корня проекта
 
 ```sh
+export NDK_VERSION=28.2.13676358
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
 scripts/build-android-core.sh --test
 scripts/build-android-core.sh
 (cd app && flutter pub get && flutter build apk --debug --target-platform android-arm64,android-x64)

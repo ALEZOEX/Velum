@@ -113,10 +113,13 @@
 | [Групповое обновление подписок](help/subscription-count-ru.md#как-обновить-несколько-подписок-на-android) | ? | I, все источники | I, все источники | T, preview.9. Flutter и [AOSP 34](verification.md#28-декабря-2026--очередь-обновления-подписок-после-preview8), два источника, HTTP 503 и повтор только для одного |
 | [Обновление ранее установленных наборов](geodata.md) | ? | T, две тестовые ревизии | I | I |
 | Системный выбор файла в правиле процесса | ? | T, проверка ELF | T, имя .exe в тестах | — |
+| [Возврат к предыдущему серверу](android.md#быстрые-действия-на-телефоне), очистка локальной истории | ? | — | — | T, Android 14 x86_64, 193 профиля |
+| [Поиск в списке по номеру одноимённого сервера](help/subscription-count-ru.md#поиск-по-sni-и-пинг) | ? | T, Flutter | I | T, Flutter |
+| [Открыть выбранный сервер при активном фильтре](help/subscription-count-ru.md#поиск-по-sni-и-пинг) | ? | T, Ctrl+J в GTK | I | T, Flutter |
 | Импорт crypt1, TV Relay | ? | N | N | N |
 | [Профили в собранном приложении](verification.md#28-декабря-2026--окно-windows-и-выбор-сервера) | ? | T, Xvfb, импорт и повторный запуск | T, выбор и сохранение через MSAA на Server 2025 | T, выбор на AOSP 34 x86_64 |
-| [Поиск новых версий Android](adr/0008-android-updates.md) | ? | — | — | T, [из preview.12 в beta.1](verification.md#android-beta1), загрузчик на Linux, установка в AOSP 34 x86_64 |
-| [Обновление через Files и PackageInstaller](verification.md#android-preview9) | ? | — | — | T, [из preview.12 в beta.1](verification.md#android-beta1), AOSP 34 x86_64. Установка на ARM64 не проверена |
+| [Поиск новых версий Android](adr/0008-android-updates.md) | ? | — | — | T, [из beta.1 в beta.2](verification.md#android-beta2), загрузчик на Linux, установка в AOSP 34 x86_64 |
+| [Обновление через Files и PackageInstaller](verification.md#android-preview9) | ? | — | — | T, [из beta.1 в beta.2](verification.md#android-beta2), AOSP 34 x86_64. Установка на ARM64 не проверена |
 | Установка, запуск, остановка, удаление | ? | T, [systemd, текстовый и графический Polkit](verification.md#linux-preview5-на-arch-и-debian) | T, [SCM из ZIP на Server 2025 без TUN](verification.md#windows-server-2025-архив-из-65bc714) | T, подписанный APK в AVD |
 | Повторная установка и откат | ? | T | P | — |
 | [Значок приложения](design.md) | — | T, X11, Waybar в Sway, SNI | T, ресурс ICO без проверки оболочки | T, меню, карточка и уведомление на AOSP 34 |

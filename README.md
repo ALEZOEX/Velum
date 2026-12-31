@@ -4,9 +4,9 @@
 
 Текущая разработка ведётся в `main`. На Android и Linux открыт бета-тест. Windows пока на стадии alpha. [Документация](docs/README.md) · [Что проверено по ОС](docs/feature-matrix.md) · [План](docs/roadmap.md) · [Установка desktop](docs/packaging.md) · [Android](docs/android.md).
 
-**[Скачать Android beta.1](https://github.com/ALEZOEX/Velum/releases/tag/v0.1.0-beta.1)** · [Как обновиться без удаления профилей](docs/help/android-field-ru.md) · [Что делать, если видны только четыре сервера](docs/help/subscription-count-ru.md).
+**[Скачать Android beta.2](https://github.com/ALEZOEX/Velum/releases/tag/v0.1.0-beta.2)** · [Как обновиться без удаления профилей](docs/help/android-field-ru.md) · [Что делать, если видны только четыре сервера](docs/help/subscription-count-ru.md).
 
-**[Скачать Linux preview.5](https://github.com/ALEZOEX/Velum/releases/tag/linux-v0.1.0-alpha.6-preview.5)** · [Установка на Arch](docs/help/arch-start-ru.md) · [Направить игры в обход VPN](docs/help/desktop-games-ru.md).
+**[Скачать Linux preview.6](https://github.com/ALEZOEX/Velum/releases/tag/linux-v0.1.0-alpha.6-preview.6)** · [Установка на Arch](docs/help/arch-start-ru.md) · [Направить игры в обход VPN](docs/help/desktop-games-ru.md).
 
 ## Возможности desktop
 
@@ -62,7 +62,7 @@ cd ..
 
 Для управления TUN из GUI используйте [инструкцию службы](docs/linux-service.md). Установку выполняйте из проверенного пакета с защищёнными путями. GUI работает от обычного пользователя. Сборка для Linux включает FD-адаптер и gVisor. Подмена ядра стандартной сборкой может нарушить управление интерфейсом. После аварии systemd использует журнал Velum. При конфликте с чужими ресурсами [восстановление](docs/linux-tun-ownership.md) останавливается.
 
-В Linux preview.5 управление [Kill Switch](docs/linux-guard.md) доступно
+В Linux preview.6 управление [Kill Switch](docs/linux-guard.md) доступно
 в «Настройки» → «Соединение». Блокировка сохраняется при сбое службы
 и после отключения VPN до явной разблокировки или перезагрузки Linux.
 При включённой защите **прямые исключения для игр не работают**.
